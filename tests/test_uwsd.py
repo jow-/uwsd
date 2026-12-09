@@ -404,6 +404,46 @@ def test_ws_script_write_stall():
         return True, None, False, False
 
 
+def test_ws_backlog_delivery():
+    # A burst of messages which blocks the send to the worker must be delivered
+    # completely, also when the client has nothing more to send. Where the send
+    # blocks depends on socket buffer sizes, so try a range of burst lengths.
+    port = free_port()
+    cfg = f"listen :{port} {{\n  run-script {h.ROOT}/tests/slow_start.uc;\n}}\n"
+    reply = b"\x81\x02ok"
+
+    with Server(cfg, port):
+        deadline = time.time() + 5
+        while True:
+            try:
+                ws_open(port, 1.0).close()
+                break
+            except OSError:
+                if time.time() > deadline:
+                    return False, "script worker did not start", False, True
+                time.sleep(0.1)
+
+        for count in range(80, 161, 8):
+            data = b""
+            with ws_open(port, 2.0) as s:
+                s.sendall(ws_frame(b"x" * 1000) * count)
+
+                try:
+                    while len(data) < len(reply) * count:
+                        chunk = s.recv(65536)
+                        if not chunk:
+                            break
+                        data += chunk
+                except OSError:
+                    pass
+
+            if data != reply * count:
+                detail = "%d of %d messages answered" % (data.count(reply), count)
+                return False, detail, False, True
+
+        return True, None, False, False
+
+
 TESTS = {
     "empty chunk size": test_empty_chunk_size,
     "extension-only chunk size": test_extension_only_chunk_size,
@@ -424,6 +464,7 @@ TESTS = {
     "connection limit delays accept": test_connection_limit_delays_accept,
     "source active cap + plain files": test_source_active_cap_does_not_affect_plain_files,
     "ws script write stall": test_ws_script_write_stall,
+    "ws backlog delivery": test_ws_backlog_delivery,
 }
 
 

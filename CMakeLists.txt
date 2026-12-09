@@ -102,6 +102,7 @@ if(Python3_Interpreter_FOUND)
 		"connection limit delays accept"
 		"source active cap + plain files"
 		"ws script write stall"
+		"ws backlog delivery"
 	)
 
 	FOREACH(test_name IN LISTS UWSD_TEST_NAMES)

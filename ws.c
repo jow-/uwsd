@@ -476,6 +476,19 @@ uwsd_ws_state_upstream_connected(uwsd_client_context_t *cl, uwsd_connection_stat
 	}
 }
 
+static void uwsd_ws_state_downstream_recv(uwsd_client_context_t *cl, uwsd_connection_state_t state);
+
+/* Return to the idle state after a delayed send. Client frames which were read
+ * before the send blocked raise no further poll event, so process them here. */
+static void
+ws_state_resume(uwsd_client_context_t *cl)
+{
+	uwsd_state_transition(cl, STATE_CONN_WS_IDLE);
+
+	if (uwsd_io_pending(&cl->downstream))
+		uwsd_ws_state_downstream_recv(cl, STATE_CONN_WS_IDLE);
+}
+
 static bool
 ws_handle_frame_payload(uwsd_client_context_t *cl)
 {
@@ -562,7 +575,7 @@ uwsd_ws_state_upstream_send(uwsd_client_context_t *cl, uwsd_connection_state_t s
 			return client_free(cl, "Error sending data to worker: %m");
 
 		case UWSD_SCRIPT_TX_DONE:
-			return uwsd_state_transition(cl, STATE_CONN_WS_IDLE);
+			return ws_state_resume(cl);
 		}
 	}
 
@@ -570,7 +583,7 @@ uwsd_ws_state_upstream_send(uwsd_client_context_t *cl, uwsd_connection_state_t s
 		return; /* partial write, connection closure or error */
 
 	uwsd_io_flush(&cl->upstream);
-	uwsd_state_transition(cl, STATE_CONN_WS_IDLE);
+	ws_state_resume(cl);
 }
 
 static void
@@ -611,7 +624,7 @@ uwsd_ws_state_upstream_recv(uwsd_client_context_t *cl, uwsd_connection_state_t s
 		return; /* partial write, connection closure or error */
 
 	/* reset IO timeouts */
-	uwsd_state_transition(cl, STATE_CONN_WS_IDLE);
+	ws_state_resume(cl);
 }
 
 static void
@@ -621,7 +634,7 @@ uwsd_ws_state_downstream_send(uwsd_client_context_t *cl, uwsd_connection_state_t
 		return; /* partial write, connection closure or error */
 
 	uwsd_io_flush(&cl->downstream);
-	uwsd_state_transition(cl, STATE_CONN_WS_IDLE);
+	ws_state_resume(cl);
 }
 
 static void
