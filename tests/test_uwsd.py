@@ -12,6 +12,7 @@ import argparse
 import os
 import socket
 import sys
+import threading
 import time
 
 import uwsd_harness as h
@@ -308,6 +309,101 @@ def test_source_active_cap_does_not_affect_plain_files():
         return (capped and plain_ok), (d2[:120], d3[:120]), c2, t2
 
 
+def ws_open(port, timeout):
+    s = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+    s.sendall(
+        b"GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n"
+        b"Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
+        b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+    )
+
+    # byte wise, to not consume any frame following the reply headers
+    reply = b""
+    while not reply.endswith(b"\r\n\r\n"):
+        c = s.recv(1)
+        if not c:
+            break
+        reply += c
+
+    if not reply.startswith(b"HTTP/1.1 101"):
+        s.close()
+        raise OSError("no upgrade: %r" % reply)
+
+    return s
+
+
+def ws_frame(payload):
+    # text frame with an all zero mask, so the payload stays as it is
+    if len(payload) < 126:
+        head = bytes([0x81, 0x80 | len(payload)])
+    else:
+        head = bytes([0x81, 0xFE]) + len(payload).to_bytes(2, "big")
+
+    return head + bytes(4) + payload
+
+
+def ws_ping(port, timeout):
+    try:
+        with ws_open(port, timeout) as s:
+            s.sendall(ws_frame(b"ping"))
+            return s.recv(6, socket.MSG_WAITALL) == b"\x81\x04pong"
+    except OSError:
+        return False
+
+
+def test_ws_script_write_stall():
+    # Pipelined messages which draw large replies fill the socket between uwsd
+    # and the script worker in both directions. That connection may be lost,
+    # but the transfer timeout has to free the worker again.
+    port = free_port()
+    cfg = (
+        f"listen :{port} {{\n"
+        f"  transfer-timeout 1000;\n"
+        f"  run-script {h.ROOT}/tests/large_reply.uc;\n"
+        f"}}\n"
+    )
+    flood = ws_frame(b"x" * 4096) * 256
+    expect = 256 * (65536 + 10)
+
+    def send(s):
+        try:
+            s.sendall(flood)
+        except OSError:
+            pass
+
+    with Server(cfg, port):
+        deadline = time.time() + 5
+        while not ws_ping(port, 1.0):
+            if time.time() > deadline:
+                return False, "script worker did not start", False, True
+            time.sleep(0.1)
+
+        # whether the two sides collide depends on timing, so try a few times
+        for attempt in range(3):
+            with ws_open(port, 3.0) as s:
+                sender = threading.Thread(target=send, args=(s,), daemon=True)
+                sender.start()
+
+                # read only once replies and further messages have backed up
+                time.sleep(0.3)
+
+                received = 0
+                try:
+                    while received < expect:
+                        chunk = s.recv(65536)
+                        if not chunk:
+                            break
+                        received += len(chunk)
+                except OSError:
+                    pass
+
+                if not ws_ping(port, 4.0):
+                    detail = "worker stuck after flood %d, %d bytes" % (attempt, received)
+                    return False, detail, False, True
+
+        return True, None, False, False
+
+
 TESTS = {
     "empty chunk size": test_empty_chunk_size,
     "extension-only chunk size": test_extension_only_chunk_size,
@@ -327,6 +423,7 @@ TESTS = {
     "invalid upstream header": test_invalid_upstream_header,
     "connection limit delays accept": test_connection_limit_delays_accept,
     "source active cap + plain files": test_source_active_cap_does_not_affect_plain_files,
+    "ws script write stall": test_ws_script_write_stall,
 }
 
 

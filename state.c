@@ -276,8 +276,13 @@ uwsd_state_transition(uwsd_client_context_t *cl, uwsd_connection_state_t state)
 
 	cl->state = state;
 
+	/* Input which is already buffered raises no further poll event, so read
+	 * states invoke their callback right away. Write states must not do that:
+	 * the shortcut leaves the descriptor unpolled and the timeout unarmed, and
+	 * unread input says nothing about whether the peer takes data again. */
+
 	if (se->channels & CHANNEL_UPSTREAM) {
-		if (client_pending(&cl->upstream)) {
+		if (!(se->events & EVENT_WRITABLE) && client_pending(&cl->upstream)) {
 			cl->upstream.utm.cb = upstream_pending_cb;
 			uloop_timeout_set(&cl->upstream.utm, 0);
 			uloop_fd_delete(&cl->upstream.ufd);
@@ -297,7 +302,7 @@ uwsd_state_transition(uwsd_client_context_t *cl, uwsd_connection_state_t state)
 	}
 
 	if (se->channels & CHANNEL_DOWNSTREAM) {
-		if (client_pending(&cl->downstream)) {
+		if (!(se->events & EVENT_WRITABLE) && client_pending(&cl->downstream)) {
 			cl->downstream.utm.cb = downstream_pending_cb;
 			uloop_timeout_set(&cl->downstream.utm, 0);
 			uloop_fd_delete(&cl->downstream.ufd);

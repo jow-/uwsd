@@ -101,6 +101,7 @@ if(Python3_Interpreter_FOUND)
 		"invalid upstream header"
 		"connection limit delays accept"
 		"source active cap + plain files"
+		"ws script write stall"
 	)
 
 	FOREACH(test_name IN LISTS UWSD_TEST_NAMES)
