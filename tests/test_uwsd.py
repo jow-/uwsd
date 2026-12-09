@@ -444,6 +444,41 @@ def test_ws_backlog_delivery():
         return True, None, False, False
 
 
+def test_ws_large_messages():
+    # Messages larger than the receive buffer are read in several steps, which
+    # must continue even if the worker has nothing to answer in between.
+    port = free_port()
+    cfg = f"listen :{port} {{\n  run-script {h.ROOT}/tests/slow_start.uc;\n}}\n"
+    reply = b"\x81\x02ok"
+
+    with Server(cfg, port):
+        deadline = time.time() + 5
+        while True:
+            try:
+                ws_open(port, 1.0).close()
+                break
+            except OSError:
+                if time.time() > deadline:
+                    return False, "script worker did not start", False, True
+                time.sleep(0.1)
+
+        data = b""
+        with ws_open(port, 2.0) as s:
+            s.sendall(ws_frame(b"x" * 60000) * 5)
+
+            try:
+                while len(data) < len(reply) * 5:
+                    chunk = s.recv(65536)
+                    if not chunk:
+                        break
+                    data += chunk
+            except OSError:
+                pass
+
+        detail = "%d of 5 messages answered" % data.count(reply)
+        return data == reply * 5, detail, False, True
+
+
 TESTS = {
     "empty chunk size": test_empty_chunk_size,
     "extension-only chunk size": test_extension_only_chunk_size,
@@ -465,6 +500,7 @@ TESTS = {
     "source active cap + plain files": test_source_active_cap_does_not_affect_plain_files,
     "ws script write stall": test_ws_script_write_stall,
     "ws backlog delivery": test_ws_backlog_delivery,
+    "ws large messages": test_ws_large_messages,
 }
 
 

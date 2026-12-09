@@ -181,12 +181,38 @@ upstream_utm_cb(struct uloop_timeout *utm)
 	states[cl->state].timeout_cb(cl, cl->state, true);
 }
 
+static int
+timeout_value(uwsd_client_context_t *cl, uwsd_timeout_kind_t tt);
+
+/* Watch a channel for the events of the given state and arm its timeout. */
+static void
+channel_poll(uwsd_client_context_t *cl, uwsd_connection_t *conn,
+             const uwsd_state_entry_t *se, uloop_timeout_handler timeout_cb)
+{
+	unsigned int events =
+		((se->events & EVENT_WRITABLE) ? ULOOP_WRITE : 0) |
+		((se->events & EVENT_READABLE) ? ULOOP_READ : 0);
+
+	int timeout = timeout_value(cl, se->timeout);
+
+	uloop_fd_add(&conn->ufd, events);
+
+	conn->utm.cb = timeout_cb;
+
+	if (timeout > -1)
+		uloop_timeout_set(&conn->utm, timeout);
+	else
+		uloop_timeout_cancel(&conn->utm);
+}
+
 static void
 upstream_pending_cb(struct uloop_timeout *utm)
 {
 	uwsd_client_context_t *cl = container_of(utm, uwsd_client_context_t, upstream.utm);
 
-	utm->cb = upstream_utm_cb;
+	/* The callback may remain in the current state, so resume polling first.
+	 * It may also free the context, so nothing must follow it. */
+	channel_poll(cl, &cl->upstream, &states[cl->state], upstream_utm_cb);
 	states[cl->state].io_cb(cl, cl->state, true);
 }
 
@@ -211,7 +237,7 @@ downstream_pending_cb(struct uloop_timeout *utm)
 {
 	uwsd_client_context_t *cl = container_of(utm, uwsd_client_context_t, downstream.utm);
 
-	utm->cb = downstream_utm_cb;
+	channel_poll(cl, &cl->downstream, &states[cl->state], downstream_utm_cb);
 	states[cl->state].io_cb(cl, cl->state, false);
 }
 
@@ -262,11 +288,9 @@ __hidden void
 uwsd_state_transition(uwsd_client_context_t *cl, uwsd_connection_state_t state)
 {
 	const uwsd_state_entry_t *se = &states[state];
-	unsigned int events =
-		((se->events & EVENT_WRITABLE) ? ULOOP_WRITE : 0) |
-		((se->events & EVENT_READABLE) ? ULOOP_READ : 0);
-
+#ifndef NDEBUG
 	int timeout = timeout_value(cl, se->timeout);
+#endif
 
 	uwsd_log_debug(cl, "IO state %s -> %s [Td: %lldms -> %dms] [Tu: %lldms -> %dms]",
 		state_name(cl->state), state_name(state),
@@ -288,12 +312,7 @@ uwsd_state_transition(uwsd_client_context_t *cl, uwsd_connection_state_t state)
 			uloop_fd_delete(&cl->upstream.ufd);
 		}
 		else {
-			uloop_fd_add(&cl->upstream.ufd, events);
-
-			if (timeout > -1)
-				uloop_timeout_set(&cl->upstream.utm, timeout);
-			else
-				uloop_timeout_cancel(&cl->upstream.utm);
+			channel_poll(cl, &cl->upstream, se, upstream_utm_cb);
 		}
 	}
 	else {
@@ -308,12 +327,7 @@ uwsd_state_transition(uwsd_client_context_t *cl, uwsd_connection_state_t state)
 			uloop_fd_delete(&cl->downstream.ufd);
 		}
 		else {
-			uloop_fd_add(&cl->downstream.ufd, events);
-
-			if (timeout > -1)
-				uloop_timeout_set(&cl->downstream.utm, timeout);
-			else
-				uloop_timeout_cancel(&cl->downstream.utm);
+			channel_poll(cl, &cl->downstream, se, downstream_utm_cb);
 		}
 	}
 	else {
