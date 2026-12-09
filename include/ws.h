@@ -92,6 +92,7 @@ __hidden void uwsd_ws_connection_close(struct uwsd_client_context *, uint16_t, c
 __hidden void uwsd_ws_state_upstream_connected(struct uwsd_client_context *, uwsd_connection_state_t, bool);
 
 __hidden void uwsd_ws_state_xstream_send(struct uwsd_client_context *, uwsd_connection_state_t, bool);
+__hidden void uwsd_ws_state_script_send(struct uwsd_client_context *, uwsd_connection_state_t, bool);
 __hidden void uwsd_ws_state_xstream_recv(struct uwsd_client_context *, uwsd_connection_state_t, bool);
 __hidden void uwsd_ws_state_xstream_timeout(struct uwsd_client_context *, uwsd_connection_state_t, bool);
 

@@ -41,6 +41,7 @@ struct uwsd_client_context;
 	STATE(WS_IDLE),				\
 	STATE(WS_UPSTREAM_CONNECT),	\
 	STATE(WS_UPSTREAM_SEND),	\
+	STATE(WS_SCRIPT_SEND),		\
 	STATE(WS_DOWNSTREAM_SEND)
 
 typedef enum uwsd_connection_state {

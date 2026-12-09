@@ -142,6 +142,15 @@ static const uwsd_state_entry_t states[] = {
 		.timeout    = TIMEOUT_UPSTREAM_TRANSFER,
 		.timeout_cb = uwsd_ws_state_xstream_timeout
 	},
+	/* A script worker may be unable to read more before its replies are taken,
+	 * so wait for it to become readable as well as writable. */
+	[STATE_CONN_WS_SCRIPT_SEND] = {
+		.channels   = CHANNEL_UPSTREAM,
+		.events     = EVENT_READABLE|EVENT_WRITABLE,
+		.io_cb      = uwsd_ws_state_script_send,
+		.timeout    = TIMEOUT_UPSTREAM_TRANSFER,
+		.timeout_cb = uwsd_ws_state_xstream_timeout
+	},
 	[STATE_CONN_WS_DOWNSTREAM_SEND] = {
 		.channels   = CHANNEL_DOWNSTREAM,
 		.events     = EVENT_WRITABLE,

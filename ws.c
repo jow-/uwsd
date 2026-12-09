@@ -451,7 +451,7 @@ uwsd_ws_state_upstream_connected(uwsd_client_context_t *cl, uwsd_connection_stat
 			return client_free(cl, "Error sending connect message to worker: %m");
 
 		case UWSD_SCRIPT_TX_PENDING:
-			return uwsd_state_transition(cl, STATE_CONN_WS_UPSTREAM_SEND);
+			return uwsd_state_transition(cl, STATE_CONN_WS_SCRIPT_SEND);
 
 		case UWSD_SCRIPT_TX_DONE:
 			return uwsd_state_transition(cl, STATE_CONN_WS_IDLE);
@@ -478,11 +478,15 @@ uwsd_ws_state_upstream_connected(uwsd_client_context_t *cl, uwsd_connection_stat
 
 static void uwsd_ws_state_downstream_recv(uwsd_client_context_t *cl, uwsd_connection_state_t state);
 
-/* Return to the idle state after a delayed send. Client frames which were read
- * before the send blocked raise no further poll event, so process them here. */
+/* Return to the idle state after a delayed send, or to the unfinished worker
+ * message if there is one. Client frames which were read before the send
+ * blocked raise no further poll event, so process them here. */
 static void
 ws_state_resume(uwsd_client_context_t *cl)
 {
+	if (cl->script_tx.len)
+		return uwsd_state_transition(cl, STATE_CONN_WS_SCRIPT_SEND);
+
 	uwsd_state_transition(cl, STATE_CONN_WS_IDLE);
 
 	if (uwsd_io_pending(&cl->downstream))
@@ -525,7 +529,7 @@ ws_handle_frame_payload(uwsd_client_context_t *cl)
 				if (cl->ws.state == STATE_WS_COMPLETE)
 					ws_state_transition(cl, STATE_WS_HEADER);
 
-				uwsd_state_transition(cl, STATE_CONN_WS_UPSTREAM_SEND);
+				uwsd_state_transition(cl, STATE_CONN_WS_SCRIPT_SEND);
 
 				return false;
 			}
@@ -565,20 +569,6 @@ ws_handle_frame_completion(uwsd_client_context_t *cl, void *data, size_t len)
 static void
 uwsd_ws_state_upstream_send(uwsd_client_context_t *cl, uwsd_connection_state_t state)
 {
-	/* script workers receive a serialized TLV message; resume flushing it */
-	if (cl->action->type == UWSD_ACTION_SCRIPT) {
-		switch (uwsd_script_flush(cl)) {
-		case UWSD_SCRIPT_TX_PENDING:
-			return;
-
-		case UWSD_SCRIPT_TX_ERROR:
-			return client_free(cl, "Error sending data to worker: %m");
-
-		case UWSD_SCRIPT_TX_DONE:
-			return ws_state_resume(cl);
-		}
-	}
-
 	if (!uwsd_iov_tx(&cl->upstream, STATE_CONN_WS_UPSTREAM_SEND))
 		return; /* partial write, connection closure or error */
 
@@ -724,6 +714,25 @@ uwsd_ws_state_xstream_send(uwsd_client_context_t *cl, uwsd_connection_state_t st
 		uwsd_ws_state_upstream_send(cl, state);
 	else
 		uwsd_ws_state_downstream_send(cl, state);
+}
+
+__hidden void
+uwsd_ws_state_script_send(uwsd_client_context_t *cl, uwsd_connection_state_t state, bool upstream)
+{
+	/* script workers receive a serialized TLV message; resume flushing it */
+	switch (uwsd_script_flush(cl)) {
+	case UWSD_SCRIPT_TX_PENDING:
+		if (client_pending(&cl->upstream) > 0)
+			uwsd_ws_state_upstream_recv(cl, state);
+
+		return;
+
+	case UWSD_SCRIPT_TX_ERROR:
+		return client_free(cl, "Error sending data to worker: %m");
+
+	case UWSD_SCRIPT_TX_DONE:
+		return ws_state_resume(cl);
+	}
 }
 
 __hidden void

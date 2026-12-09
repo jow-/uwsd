@@ -353,8 +353,8 @@ def ws_ping(port, timeout):
 
 def test_ws_script_write_stall():
     # Pipelined messages which draw large replies fill the socket between uwsd
-    # and the script worker in both directions. That connection may be lost,
-    # but the transfer timeout has to free the worker again.
+    # and the script worker in both directions. All replies have to arrive and
+    # the worker has to remain usable.
     port = free_port()
     cfg = (
         f"listen :{port} {{\n"
@@ -362,7 +362,7 @@ def test_ws_script_write_stall():
         f"  run-script {h.ROOT}/tests/large_reply.uc;\n"
         f"}}\n"
     )
-    flood = ws_frame(b"x" * 4096) * 256
+    flood = ws_frame(b"x" * 1000) * 256
     expect = 256 * (65536 + 10)
 
     def send(s):
@@ -396,6 +396,10 @@ def test_ws_script_write_stall():
                         received += len(chunk)
                 except OSError:
                     pass
+
+                if received != expect:
+                    detail = "flood %d: %d of %d bytes" % (attempt, received, expect)
+                    return False, detail, False, True
 
                 if not ws_ping(port, 4.0):
                     detail = "worker stuck after flood %d, %d bytes" % (attempt, received)

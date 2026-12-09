@@ -1,4 +1,4 @@
-// Answers "ping" with "pong" and anything else with a 64 KiB message.
+// Answers "ping" with "pong" and any other message with a 64 KiB message.
 let large = 'x';
 
 for (let i = 0; i < 16; i++)
@@ -8,6 +8,7 @@ export function onConnect(connection) {
 	return connection.accept();
 };
 
-export function onData(connection, data) {
-	connection.send(data == 'ping' ? 'pong' : large);
+export function onData(connection, data, final) {
+	if (final)
+		connection.send(data == 'ping' ? 'pong' : large);
 };
