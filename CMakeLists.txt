@@ -100,6 +100,7 @@ if(Python3_Interpreter_FOUND)
 		"1xx interim response"
 		"invalid upstream header"
 		"duplicate CGI headers"
+		"connection close forwarding"
 		"connection limit delays accept"
 		"source active cap + plain files"
 		"ws script write stall"

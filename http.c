@@ -2575,9 +2575,13 @@ uwsd_http_state_upstream_recv(uwsd_client_context_t *cl, uwsd_connection_state_t
 			cl->http.response_flags |= HTTP_SEND_CHUNKED;
 		}
 		else {
-			if (cl->http_version <= 0x0100) {
+			if (cl->http.response_flags & HTTP_WANT_CLOSE) {
+				/* The upstream response is delimited by connection close and we
+				 * are about to close the connection once it has been sent. RFC
+				 * 9112 9.6 requires a server closing the connection to inform
+				 * the client, so emit an explicit "Connection: close" also for
+				 * HTTP/1.1 instead of just dropping the connection. */
 				uwsd_io_printf(httpbuf, "Connection: close\r\n");
-				cl->http.response_flags |= HTTP_WANT_CLOSE;
 			}
 
 			cl->http.response_flags |= HTTP_SEND_PLAIN;

@@ -272,6 +272,56 @@ def test_duplicate_cgi_headers():
         return ok, data[:400], closed, timedout
 
 
+def test_connection_close_forwarding():
+    # RFC 9112 9.6: a server that closes the connection must announce it with
+    # "Connection: close". uwsd reconstructs upstream responses, so when the
+    # upstream response is terminated by connection close (an explicit
+    # "Connection: close"), an HTTP/1.1 client must be informed instead of the
+    # connection just being dropped. A keep-alive upstream response must not
+    # gain a spurious "Connection: close".
+    payload = b"GET / HTTP/1.1\r\nHost: x\r\n\r\n"
+
+    # (1) upstream sends an explicit "Connection: close"
+    def close_handler(c):
+        c.recv(4096)
+        c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")
+        c.close()
+
+    up1 = MockUpstream(close_handler)
+    port1 = free_port()
+    with Server(proxy_server(port1, up1.port), port1):
+        data, closed, timedout = raw_request(port1, payload, timeout=2.0)
+        head = data.split(b"\r\n\r\n", 1)[0] if b"\r\n\r\n" in data else b""
+        ok = (
+            data.startswith(b"HTTP/1.1 200")
+            and b"Connection: close" in head
+            and data.endswith(b"hello")
+            and closed
+        )
+        up1.close()
+
+    # (2) keep-alive upstream response must not gain "Connection: close"
+    def keepalive_handler(c):
+        c.recv(4096)
+        c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Type: text/plain\r\n\r\nhello")
+        time.sleep(1.5)
+        c.close()
+
+    up2 = MockUpstream(keepalive_handler)
+    port2 = free_port()
+    with Server(proxy_server(port2, up2.port), port2):
+        data2, closed2, timedout2 = raw_request(port2, payload, timeout=1.0)
+        head2 = data2.split(b"\r\n\r\n", 1)[0] if b"\r\n\r\n" in data2 else b""
+        ok = ok and (
+            data2.startswith(b"HTTP/1.1 200")
+            and b"Connection: close" not in head2
+            and data2.endswith(b"hello")
+        )
+        up2.close()
+
+    return ok, data[:400], closed, timedout
+
+
 def test_connection_limit_delays_accept():
     port = free_port()
     cfg = (
@@ -537,6 +587,7 @@ TESTS = {
     "1xx interim response": test_1xx_interim_response,
     "invalid upstream header": test_invalid_upstream_header,
     "duplicate CGI headers": test_duplicate_cgi_headers,
+    "connection close forwarding": test_connection_close_forwarding,
     "connection limit delays accept": test_connection_limit_delays_accept,
     "source active cap + plain files": test_source_active_cap_does_not_affect_plain_files,
     "ws script write stall": test_ws_script_write_stall,
