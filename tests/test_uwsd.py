@@ -236,6 +236,42 @@ def test_invalid_upstream_header():
         return ok, data[:400], closed, timedout
 
 
+def test_duplicate_cgi_headers():
+    # Issue #16: a CGI emits duplicate hop-by-hop and custom headers plus a
+    # chunked body. The duplicate-header append path in http_header_parse()
+    # must merge the values correctly without overflowing the heap, the
+    # hop-by-hop headers must be filtered, the chunked response must carry
+    # exactly one terminal chunk, and the server must stay healthy.
+    port = free_port()
+    cfg = (
+        f"listen :{port} {{\n"
+        f"  run-script {h.ROOT}/tests/dup_headers.uc;\n"
+        f"}}\n"
+    )
+    payload = b"GET / HTTP/1.1\r\nHost: x\r\n\r\n"
+
+    with Server(cfg, port):
+        data, closed, timedout = raw_request(port, payload, timeout=2.0)
+        head = data.split(b"\r\n\r\n", 1)[0] if b"\r\n\r\n" in data else b""
+        body = data.split(b"\r\n\r\n", 1)[1] if b"\r\n\r\n" in data else b""
+
+        ok = (
+            data.startswith(b"HTTP/1.1 200")
+            and data.count(b"X-Test: alpha, beta, gamma\r\n") == 1
+            and b"Keep-Alive" not in head
+            and body.count(b"0\r\n\r\n") == 1
+            and b"hello from docker daemon" in body
+            and b"more" in body
+        )
+
+        # The server must survive the corrupted-heap scenario and keep serving.
+        if ok:
+            data2, _, _ = raw_request(port, payload, timeout=2.0)
+            ok = data2.startswith(b"HTTP/1.1 200")
+
+        return ok, data[:400], closed, timedout
+
+
 def test_connection_limit_delays_accept():
     port = free_port()
     cfg = (
@@ -500,6 +536,7 @@ TESTS = {
     "zero chunk before body": test_zero_chunk_before_body,
     "1xx interim response": test_1xx_interim_response,
     "invalid upstream header": test_invalid_upstream_header,
+    "duplicate CGI headers": test_duplicate_cgi_headers,
     "connection limit delays accept": test_connection_limit_delays_accept,
     "source active cap + plain files": test_source_active_cap_does_not_affect_plain_files,
     "ws script write stall": test_ws_script_write_stall,

@@ -99,6 +99,7 @@ if(Python3_Interpreter_FOUND)
 		"zero chunk before body"
 		"1xx interim response"
 		"invalid upstream header"
+		"duplicate CGI headers"
 		"connection limit delays accept"
 		"source active cap + plain files"
 		"ws script write stall"
