@@ -483,6 +483,35 @@ def test_ws_large_messages():
         return data == reply * 5, detail, False, True
 
 
+def test_ws_script_hangup():
+    # A hangup which arrives while more than one buffer of messages is unread
+    # must still close the connection in the script worker.
+    port = free_port()
+    cfg = f"listen :{port} {{\n  run-script {h.ROOT}/tests/count_close.uc;\n}}\n"
+
+    with Server(cfg, port):
+        deadline = time.time() + 5
+        while True:
+            try:
+                ws_open(port, 1.0).close()
+                break
+            except OSError:
+                if time.time() > deadline:
+                    return False, "script worker did not start", False, True
+                time.sleep(0.1)
+
+        with ws_open(port, 2.0) as s:
+            s.sendall(ws_frame(b"x" * 1000) * 60)
+
+        time.sleep(1.5)
+
+        with ws_open(port, 2.0) as s:
+            s.sendall(ws_frame(b"closed"))
+            reply = s.recv(3, socket.MSG_WAITALL)
+
+        return reply == b"\x81\x011", "reply %r" % reply, False, False
+
+
 TESTS = {
     "empty chunk size": test_empty_chunk_size,
     "extension-only chunk size": test_extension_only_chunk_size,
@@ -505,6 +534,7 @@ TESTS = {
     "ws script write stall": test_ws_script_write_stall,
     "ws backlog delivery": test_ws_backlog_delivery,
     "ws large messages": test_ws_large_messages,
+    "ws script hangup": test_ws_script_hangup,
 }
 
 
