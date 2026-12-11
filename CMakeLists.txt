@@ -126,4 +126,22 @@ if(Python3_Interpreter_FOUND)
 		SET_TESTS_PROPERTIES("uwsd_${test_id}" PROPERTIES
 			WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 	ENDFOREACH()
+
+	ADD_TEST(NAME uwsd_stress
+		COMMAND ${Python3_EXECUTABLE}
+			${CMAKE_CURRENT_SOURCE_DIR}/tests/stress_uwsd.py
+			$<TARGET_FILE:uwsd>)
+	SET_TESTS_PROPERTIES(uwsd_stress PROPERTIES
+		WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+		LABELS stress)
+
+	ADD_TEST(NAME uwsd_fuzz_smoke
+		COMMAND ${Python3_EXECUTABLE}
+			${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/fuzz_uwsd.py
+			--seed 16
+			--iterations 120
+			--bin $<TARGET_FILE:uwsd>)
+	SET_TESTS_PROPERTIES(uwsd_fuzz_smoke PROPERTIES
+		WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+		LABELS fuzz)
 endif()
