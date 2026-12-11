@@ -97,7 +97,10 @@ static void
 http_state_reset_headers(uwsd_client_context_t *cl)
 {
 	/* Free previous request/response header data and parser counters, but
-	 * keep the connection buffers intact. */
+	 * keep the connection buffers and the message flags intact. The flags
+	 * are cleared by http_state_reset() when the next message starts; the
+	 * close intent carried in them must outlive the reset that follows a
+	 * fully forwarded request and 1xx interim responses. */
 	while (cl->http_num_headers > 0)
 		free(cl->http_headers[--cl->http_num_headers].name);
 
@@ -113,8 +116,6 @@ http_state_reset_headers(uwsd_client_context_t *cl)
 	cl->http.chunk_line_len = 0;
 	cl->http.trailer_bytes = 0;
 	cl->http.chunk_size_started = false;
-	cl->http.request_flags = 0;
-	cl->http.response_flags = 0;
 }
 
 static void
@@ -129,8 +130,34 @@ http_state_reset(uwsd_client_context_t *cl, uwsd_http_state_t state)
 	uwsd_io_reset(&cl->downstream);
 	uwsd_io_reset(&cl->upstream);
 
-	cl->http.request_flags = 0;
-	cl->http.response_flags = 0;
+	/* Put bytes stashed from a pipelined request back into the buffer.
+	 * This reset runs both when a request has been fully forwarded (state
+	 * STATUS_VERSION, before waiting for the response) and when a response
+	 * has been sent (state REQUEST_METHOD); only the latter hands the
+	 * connection over to the next request, so only there the stashed bytes
+	 * belong back into the buffer. */
+	if (state == STATE_HTTP_REQUEST_METHOD && cl->pipeline_len) {
+		if (cl->pipeline_len <= sizeof(cl->downstream.buf.data)) {
+			memcpy(cl->downstream.buf.data, cl->pipeline_buf,
+			       cl->pipeline_len);
+
+			cl->downstream.buf.end =
+				cl->downstream.buf.data + cl->pipeline_len;
+		}
+
+		free(cl->pipeline_buf);
+		cl->pipeline_buf = NULL;
+		cl->pipeline_len = 0;
+	}
+
+	/* The close intent expressed by the client with "Connection: close" on
+	 * the request must survive until the matching response has been sent,
+	 * so keep the message flags across the reset that follows a fully
+	 * forwarded request. They are dropped when the next request starts. */
+	if (state != STATE_HTTP_STATUS_VERSION) {
+		cl->http.request_flags = 0;
+		cl->http.response_flags = 0;
+	}
 
 	if (cl->http.pipebuf[0] > -1)
 		close(cl->http.pipebuf[0]);
@@ -153,6 +180,33 @@ http_state_reset(uwsd_client_context_t *cl, uwsd_http_state_t state)
 
 	/* Transition to initial HTTP parsing state */
 	http_state_transition(cl, state);
+}
+
+/* Stash the not yet consumed bytes of a pipelined request before the
+ * downstream buffer is reused to assemble the response of the current
+ * request. The bytes are put back by http_state_reset() once the response
+ * has been sent. Best effort: on allocation failure the pipelined bytes
+ * are lost and the connection degrades to sequential requests. */
+static void
+http_pipeline_save(uwsd_client_context_t *cl)
+{
+	uwsd_connection_t *conn = &cl->downstream;
+
+	/* While the buffer assembles an outgoing message, pos runs ahead of end
+	 * and uwsd_io_pending() would wrap; only genuinely unread input may be
+	 * stashed here. */
+	ptrdiff_t pending = (ptrdiff_t)(conn->buf.end - conn->buf.pos);
+
+	if (pending <= 0 || cl->pipeline_buf)
+		return;
+
+	cl->pipeline_buf = malloc(pending);
+
+	if (!cl->pipeline_buf)
+		return;
+
+	memcpy(cl->pipeline_buf, conn->buf.pos, pending);
+	cl->pipeline_len = pending;
 }
 
 enum {
@@ -1306,6 +1360,8 @@ uwsd_http_reply(uwsd_client_context_t *cl, uint16_t code,
 		msg = UWSD_HTTP_REPLY_EMPTY;
 	}
 
+	http_pipeline_save(cl);
+
 	uwsd_io_reset(conn);
 
 	len = uwsd_http_reply_buffer_varg(
@@ -2294,7 +2350,8 @@ uwsd_http_state_upstream_connected(uwsd_client_context_t *cl, uwsd_connection_st
 			return;
 		}
 
-		/* Send header. XXX: Pipelining not handled yet. */
+		/* Send header. Pipelined follow-up requests remain buffered and are
+		 * stashed below once this request is complete. */
 		uwsd_iov_put(cl, uwsd_io_getbuf(httpbuf), uwsd_io_offset(httpbuf));
 
 		if (!uwsd_iov_tx(&cl->upstream, state))
@@ -2352,6 +2409,10 @@ uwsd_http_state_upstream_send(uwsd_client_context_t *cl, uwsd_connection_state_t
 	}
 
 	if (cl->http.state == STATE_HTTP_BODY_CLOSE) {
+		/* Stash pipelined follow-up requests before the reset below clears
+		 * the buffer; they are restored once the response has been sent. */
+		http_pipeline_save(cl);
+
 		http_state_reset(cl, STATE_HTTP_STATUS_VERSION);
 
 		return uwsd_state_transition(cl, STATE_CONN_UPSTREAM_RECV);

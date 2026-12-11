@@ -322,6 +322,100 @@ def test_connection_close_forwarding():
     return ok, data[:400], closed, timedout
 
 
+def test_pipelined_file_requests():
+    # Several requests may be in flight on one connection at once. The bytes
+    # of the follow-up requests must survive the buffer resets that happen
+    # while the previous response is assembled and sent.
+    port = free_port()
+    n = 4
+    payload = b"".join(
+        b"GET /%d HTTP/1.1\r\nHost: x\r\n\r\n" % i if i < n - 1
+        else b"GET /%d HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n" % i
+        for i in range(n)
+    )
+
+    body = h.TEXT_FILE.read_bytes()
+
+    with Server(file_server(port), port):
+        data, closed, timedout = raw_request(port, payload, timeout=3.0)
+        ok = (
+            data.count(b"HTTP/1.1 200") == n
+            and data.count(body) == n
+            and closed
+        )
+        return ok, data[:400], closed, timedout
+
+
+def test_pipelined_proxy_requests():
+    # Same as above for the proxy-tcp path, where the follow-up request is
+    # stashed while the first response is still being forwarded.
+    def handler(c):
+        buf = b""
+        while True:
+            while b"\r\n\r\n" not in buf:
+                chunk = c.recv(4096)
+                if not chunk:
+                    return
+                buf += chunk
+            head, buf = buf.split(b"\r\n\r\n", 1)
+            clen = 0
+            for line in head.split(b"\r\n")[1:]:
+                if line.lower().startswith(b"content-length:"):
+                    clen = int(line.split(b":", 1)[1])
+            while len(buf) < clen:
+                chunk = c.recv(4096)
+                if not chunk:
+                    return
+                buf += chunk
+            buf = buf[clen:]
+            c.sendall(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"
+                b"Content-Type: text/plain\r\n\r\nhello"
+            )
+
+    upstream = MockUpstream(handler)
+    port = free_port()
+    payload = (
+        b"POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nab"
+        b"POST /b HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+    )
+
+    with Server(proxy_server(port, upstream.port), port):
+        data, closed, timedout = raw_request(port, payload, timeout=3.0)
+        ok = (
+            data.count(b"HTTP/1.1 200") == 2
+            and data.count(b"hello") == 2
+            and closed
+        )
+        upstream.close()
+        return ok, data[:400], closed, timedout
+
+
+def test_pipelined_cgi_requests():
+    # And for the CGI path, where the follow-up request is stashed while the
+    # script worker produces the first response.
+    port = free_port()
+    cfg = (
+        f"listen :{port} {{\n"
+        f"  run-script {h.ROOT}/tests/dup_headers.uc;\n"
+        f"}}\n"
+    )
+    payload = (
+        b"GET /a HTTP/1.1\r\nHost: x\r\n\r\n"
+        b"GET /b HTTP/1.1\r\nHost: x\r\n\r\n"
+        b"GET /c HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+    )
+
+    with Server(cfg, port):
+        data, closed, timedout = raw_request(port, payload, timeout=5.0)
+        ok = (
+            data.count(b"HTTP/1.1 200") == 3
+            and data.count(b"hello from docker daemon") == 3
+            and closed
+        )
+        return ok, data[:400], closed, timedout
+
+
 def test_connection_limit_delays_accept():
     port = free_port()
     cfg = (
@@ -588,6 +682,9 @@ TESTS = {
     "invalid upstream header": test_invalid_upstream_header,
     "duplicate CGI headers": test_duplicate_cgi_headers,
     "connection close forwarding": test_connection_close_forwarding,
+    "pipelined file requests": test_pipelined_file_requests,
+    "pipelined proxy requests": test_pipelined_proxy_requests,
+    "pipelined CGI requests": test_pipelined_cgi_requests,
     "connection limit delays accept": test_connection_limit_delays_accept,
     "source active cap + plain files": test_source_active_cap_does_not_affect_plain_files,
     "ws script write stall": test_ws_script_write_stall,

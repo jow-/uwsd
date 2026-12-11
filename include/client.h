@@ -118,6 +118,11 @@ typedef struct uwsd_client_context {
 		uint8_t *buf;
 		size_t len, pos, cap;
 	} script_tx;
+
+	/* Bytes of a pipelined request stashed while the downstream buffer is
+	 * reused to assemble the response of the preceding request. */
+	uint8_t *pipeline_buf;
+	size_t pipeline_len;
 } uwsd_client_context_t;
 
 __hidden void client_create(int, uwsd_listen_t *, struct sockaddr *, size_t);

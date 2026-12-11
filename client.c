@@ -56,6 +56,9 @@ client_create(int fd, uwsd_listen_t *listen, struct sockaddr *peeraddr, size_t a
 	cl->http.pipebuf[0] = -1;
 	cl->http.pipebuf[1] = -1;
 
+	cl->pipeline_buf = NULL;
+	cl->pipeline_len = 0;
+
 	memcpy(&cl->sa_peer.unspec, peeraddr, alen);
 
 	list_add_tail(&cl->list, &clients);
@@ -126,6 +129,7 @@ client_free(uwsd_client_context_t *cl, const char *reason, ...)
 
 	free(cl->ws.error.msg);
 	free(cl->script_tx.buf);
+	free(cl->pipeline_buf);
 
 	list_del(&cl->list);
 	uwsd_listen_update_accept(cl->listener);
