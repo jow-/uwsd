@@ -104,6 +104,7 @@ if(Python3_Interpreter_FOUND)
 		"pipelined file requests"
 		"pipelined proxy requests"
 		"pipelined CGI requests"
+		"reset during body"
 		"connection limit delays accept"
 		"source active cap + plain files"
 		"ws script write stall"

@@ -11,6 +11,7 @@ Run one test:
 import argparse
 import os
 import socket
+import struct
 import sys
 import threading
 import time
@@ -416,6 +417,47 @@ def test_pipelined_cgi_requests():
         return ok, data[:400], closed, timedout
 
 
+def test_reset_during_body():
+    # A hard reset while uwsd waits for the remainder of a request body
+    # must not double-free the client context: the recv error frees it
+    # inside uwsd_io_recv(), and the caller must not touch it again.
+    port = free_port()
+    cfg = (
+        f"listen :{port} {{\n"
+        f"  run-script {h.ROOT}/tests/stress_echo.uc;\n"
+        f"}}\n"
+    )
+
+    with Server(cfg, port):
+        for _ in range(8):
+            s = socket.create_connection(("127.0.0.1", port), timeout=5)
+            s.sendall(
+                b"POST /echo HTTP/1.1\r\nHost: x\r\n"
+                b"Content-Length: 100\r\n\r\nshort")
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            s.close()
+
+        # the server must survive and keep serving
+        body = b"still alive"
+        s = socket.create_connection(("127.0.0.1", port), timeout=5)
+        try:
+            s.sendall(echo_payload(body))
+            data, closed, timedout = read_response(s, 3.0)
+            ok = data.startswith(b"HTTP/1.1 200") and body in data
+        finally:
+            s.close()
+
+        return ok, data[:160], closed, timedout
+
+
+def echo_payload(body, close=False):
+    head = (b"POST /echo HTTP/1.1\r\nHost: x\r\n"
+            b"Content-Length: %d\r\n" % len(body))
+    if close:
+        head += b"Connection: close\r\n"
+    return head + b"\r\n" + body
+
+
 def test_connection_limit_delays_accept():
     port = free_port()
     cfg = (
@@ -685,6 +727,7 @@ TESTS = {
     "pipelined file requests": test_pipelined_file_requests,
     "pipelined proxy requests": test_pipelined_proxy_requests,
     "pipelined CGI requests": test_pipelined_cgi_requests,
+    "reset during body": test_reset_during_body,
     "connection limit delays accept": test_connection_limit_delays_accept,
     "source active cap + plain files": test_source_active_cap_does_not_affect_plain_files,
     "ws script write stall": test_ws_script_write_stall,

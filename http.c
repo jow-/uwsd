@@ -2747,12 +2747,12 @@ uwsd_http_state_downstream_send(uwsd_client_context_t *cl, uwsd_connection_state
 __hidden void
 uwsd_http_state_downstream_recv(uwsd_client_context_t *cl, uwsd_connection_state_t state, bool upstream)
 {
-	if (!uwsd_io_readahead(&cl->downstream)) {
-		if (uwsd_io_eof(&cl->downstream) && !http_request_body_complete(cl))
-			client_free(cl, "downstream closed with incomplete request body");
-
+	/* A failed readahead means uwsd_io_recv() hit a hard read error and has
+	 * already freed the context, so it must not be touched again here. A
+	 * clean peer shutdown instead makes uwsd_io_recv() succeed with no data
+	 * and is handled by the eof checks below. */
+	if (!uwsd_io_readahead(&cl->downstream))
 		return; /* failure */
-	}
 
 	if (uwsd_io_eof(&cl->downstream) && !http_request_body_complete(cl)) {
 		client_free(cl, "downstream closed with incomplete request body");
