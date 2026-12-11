@@ -2707,6 +2707,9 @@ uwsd_http_state_downstream_send(uwsd_client_context_t *cl, uwsd_connection_state
 			if (!uwsd_iov_tx(&cl->downstream, STATE_CONN_DOWNSTREAM_SEND))
 				return; /* failure or partial send */
 
+			if (cl->http.state == STATE_HTTP_BODY_CLOSE)
+				break;
+
 			if (!uwsd_io_pending(&cl->upstream) &&
 				cl->http.state != STATE_HTTP_CHUNK_DONE &&
 				cl->http.state != STATE_HTTP_REQUEST_DONE)

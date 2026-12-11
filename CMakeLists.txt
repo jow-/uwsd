@@ -103,6 +103,7 @@ if(Python3_Interpreter_FOUND)
 		"connection close forwarding"
 		"pipelined file requests"
 		"pipelined proxy requests"
+		"proxy trailing bytes"
 		"pipelined CGI requests"
 		"reset during body"
 		"connection limit delays accept"

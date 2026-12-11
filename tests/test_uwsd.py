@@ -392,6 +392,87 @@ def test_pipelined_proxy_requests():
         return ok, data[:400], closed, timedout
 
 
+def test_proxy_trailing_bytes_no_spin():
+    # The upstream completes a response but leaves trailing bytes pending on
+    # the connection. The downstream send loop must break out once the
+    # response reaches BODY_CLOSE instead of spinning on the leftover bytes,
+    # otherwise the busy loop starves the event loop and no further request
+    # is ever served.
+    def handler(c):
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            chunk = c.recv(4096)
+            if not chunk:
+                return
+            buf += chunk
+
+        head, _, rest = buf.partition(b"\r\n\r\n")
+        clen = 0
+        for line in head.split(b"\r\n")[1:]:
+            if line.lower().startswith(b"content-length:"):
+                clen = int(line.split(b":", 1)[1])
+
+        while len(rest) < clen:
+            chunk = c.recv(4096)
+            if not chunk:
+                return
+            rest += chunk
+
+        # a complete response, then trailing bytes beyond the message body
+        c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOKXXXXX")
+
+        try:
+            while c.recv(4096):
+                pass
+        except OSError:
+            pass
+
+    upstream = MockUpstream(handler)
+    port = free_port()
+
+    with Server(proxy_server(port, upstream.port), port):
+        # first request: uwsd forwards the response, then (without the fix)
+        # wedges on the trailing bytes still pending upstream
+        a = socket.create_connection(("127.0.0.1", port), timeout=3)
+        a.sendall(b"GET /a HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        a.settimeout(2.0)
+        d1 = b""
+        try:
+            while b"\r\n\r\nOK" not in d1:
+                chunk = a.recv(4096)
+                if not chunk:
+                    break
+                d1 += chunk
+        except socket.timeout:
+            pass
+
+        # give uwsd a moment to (mis)process the trailing bytes
+        time.sleep(0.3)
+
+        # follow-up request: only served if uwsd is not stuck in the send loop
+        b = socket.create_connection(("127.0.0.1", port), timeout=3)
+        b.sendall(b"GET /b HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        b.settimeout(3.0)
+        d2 = b""
+        timedout = False
+        try:
+            while b"\r\n\r\n" not in d2:
+                chunk = b.recv(4096)
+                if not chunk:
+                    break
+                d2 += chunk
+        except socket.timeout:
+            timedout = True
+
+        a.close()
+        b.close()
+        upstream.close()
+
+        ok = (d1.startswith(b"HTTP/1.1 200") and b"OK" in d1
+              and d2.startswith(b"HTTP/1.1 200") and not timedout)
+        return ok, (d1[:60], d2[:60]), False, timedout
+
+
 def test_pipelined_cgi_requests():
     # And for the CGI path, where the follow-up request is stashed while the
     # script worker produces the first response.
@@ -726,6 +807,7 @@ TESTS = {
     "connection close forwarding": test_connection_close_forwarding,
     "pipelined file requests": test_pipelined_file_requests,
     "pipelined proxy requests": test_pipelined_proxy_requests,
+    "proxy trailing bytes": test_proxy_trailing_bytes_no_spin,
     "pipelined CGI requests": test_pipelined_cgi_requests,
     "reset during body": test_reset_during_body,
     "connection limit delays accept": test_connection_limit_delays_accept,
