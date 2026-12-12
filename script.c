@@ -1959,6 +1959,14 @@ handle_request(struct uloop_fd *ufd, unsigned int events)
 	ssize_t rlen, i, rem;
 	uint8_t buf[16384];
 
+	/* A hangup may leave data to read, such as the record with the close code,
+	 * so close only once nothing is left. */
+	if (ufd->error && !(events & ULOOP_READ)) {
+		script_conn_close(conn, 0, NULL);
+
+		return;
+	}
+
 	while (true) {
 		rlen = recv(ufd->fd, buf, sizeof(buf), 0);
 
@@ -1967,6 +1975,10 @@ handle_request(struct uloop_fd *ufd, unsigned int events)
 				continue;
 
 			fprintf(stderr, "Internal receive error: %m\n");
+
+			/* nothing else will arrive after an error event */
+			if (ufd->error)
+				script_conn_close(conn, 0, NULL);
 
 			return;
 		}
@@ -2081,7 +2093,11 @@ handle_client(struct uloop_fd *ufd, unsigned int events)
 	if ((s = getenv("UWSD_WS_MSG_LIMIT")) != NULL)
 		conn->reassembly.limit = strtoul(s, NULL, 10);
 
-	uloop_fd_add(&conn->ufd, ULOOP_READ | ULOOP_BLOCKING);
+	/* Without ULOOP_ERROR_CB, libubox deregisters the descriptor on a hangup
+	 * and the callback runs only once more. It reads one buffer per call, so
+	 * anything beyond that would never be read and the connection never be
+	 * closed. With the flag, the callback runs again while data is left. */
+	uloop_fd_add(&conn->ufd, ULOOP_READ | ULOOP_BLOCKING | ULOOP_ERROR_CB);
 	list_add_tail(&conn->list, &requests);
 }
 

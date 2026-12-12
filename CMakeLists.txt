@@ -111,6 +111,7 @@ if(Python3_Interpreter_FOUND)
 		"ws script write stall"
 		"ws backlog delivery"
 		"ws large messages"
+		"ws script hangup"
 	)
 
 	FOREACH(test_name IN LISTS UWSD_TEST_NAMES)
